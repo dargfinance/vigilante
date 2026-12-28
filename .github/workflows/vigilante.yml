@@ -1,0 +1,62 @@
+# Revisa cada 5 minutos si DargERP responde. Va en un repositorio público aparte: ver README.md.
+name: Vigilante
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'      # fuera del minuto 0, cuando GitHub atrasa o descarta corridas
+    - cron: '17 12 1 * *'         # latido mensual
+  workflow_dispatch:
+    inputs:
+      simular_caida:
+        description: Simular que DargERP no responde (lanzar 3 veces → llega el correo; luego sin marcar → "volvió")
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: vigilante
+
+jobs:
+  revisar:
+    if: github.event.schedule != '17 12 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: estado.json
+          key: estado-${{ github.run_id }}
+          restore-keys: estado-
+      - id: revision
+        env:
+          SALUD_URL: ${{ secrets.SALUD_URL }}
+          CORREO_USUARIO: ${{ secrets.CORREO_USUARIO }}
+          CORREO_CLAVE_APP: ${{ secrets.CORREO_CLAVE_APP }}
+          CORREO_PARA: ${{ secrets.CORREO_PARA }}
+          SIMULAR_CAIDA: ${{ inputs.simular_caida }}
+        run: python3 vigilar.py
+      - if: steps.revision.outputs.cambio == 'si'
+        uses: actions/cache/save@v4
+        with:
+          path: estado.json
+          key: estado-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # GitHub apaga los horarios de un repositorio público tras 60 días sin actividad.
+  latido:
+    if: github.event.schedule == '17 12 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha=$(gh api "repos/$REPO/contents/latido.txt" --jq .sha 2>/dev/null || true)
+          gh api -X PUT "repos/$REPO/contents/latido.txt" -f message="latido" -f content="$(date -u +%F | base64)" ${sha:+-f sha="$sha"} --jq .commit.sha
